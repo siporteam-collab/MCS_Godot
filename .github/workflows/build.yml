@@ -73,6 +73,9 @@ jobs:
         run: |
           mkdir -v -p ~/.local/share/godot/export_templates/
           mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono
+          mkdir -v -p ~/.config/godot
+          cp -rv /root/.config/godot/. ~/.config/godot/ || true
+          ls -la /root/.config/godot ~/.config/godot || true
 
       - name: Export debug APK
         run: |
