@@ -1,0 +1,87 @@
+ name: Build MCS (Godot, from ZIP)
+
+# В репозитории лежит только архив "MCS V3.4.0 Godot.zip" (любой *.zip в корне)
+# и этот файл по пути .github/workflows/build.yml.
+# Workflow сам распаковывает архив, находит project.godot и собирает проект.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  windows:
+    name: Windows (.exe)
+    runs-on: ubuntu-22.04
+    container:
+      image: barichello/godot-ci:mono-4.7.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          command -v unzip >/dev/null || (apt-get update -qq && apt-get install -y -qq unzip)
+          ZIP=$(ls -1 *.zip | head -n 1)
+          echo "Archive: $ZIP"
+          mkdir -p _src
+          unzip -q "$ZIP" -d _src
+          PROJ=$(dirname "$(find _src -name project.godot | head -n 1)")
+          echo "Project dir: $PROJ"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PROJ" >> "$GITHUB_ENV"
+
+      - name: Setup export templates
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/
+          mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono
+
+      - name: Export Windows
+        run: |
+          mkdir -v -p "$GITHUB_WORKSPACE/build/windows"
+          cd "$PROJECT_DIR"
+          godot --headless --verbose --import || true
+          godot --headless --verbose --export-release "Windows Desktop" "$GITHUB_WORKSPACE/build/windows/MCS.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MCS-V3.4.0-Windows
+          path: build/windows
+
+  android:
+    name: Android (.apk)
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    container:
+      image: barichello/godot-ci:mono-4.7.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          command -v unzip >/dev/null || (apt-get update -qq && apt-get install -y -qq unzip)
+          ZIP=$(ls -1 *.zip | head -n 1)
+          echo "Archive: $ZIP"
+          mkdir -p _src
+          unzip -q "$ZIP" -d _src
+          PROJ=$(dirname "$(find _src -name project.godot | head -n 1)")
+          echo "Project dir: $PROJ"
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PROJ" >> "$GITHUB_ENV"
+
+      - name: Setup export templates
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/
+          mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono
+
+      - name: Export debug APK
+        run: |
+          mkdir -v -p "$GITHUB_WORKSPACE/build/android"
+          cd "$PROJECT_DIR"
+          godot --headless --verbose --import || true
+          godot --headless --verbose --export-debug "Android" "$GITHUB_WORKSPACE/build/android/MCS.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MCS-V3.4.0-Android
+          path: build/android
