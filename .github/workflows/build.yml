@@ -1,4 +1,4 @@
- name: Build MCS (Godot, from ZIP)
+name: Build MCS (Godot, from ZIP)
 
 # В репозитории лежит только архив "MCS V3.4.0 Godot.zip" (любой *.zip в корне)
 # и этот файл по пути .github/workflows/build.yml.
