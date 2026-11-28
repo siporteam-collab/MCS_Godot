@@ -14,68 +14,125 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup .NET 9 (Требуется для Android)
+      # 1. Устанавливаем .NET 8 и 9 (нужны для Godot Mono)
+      - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: |
+            8.0.x
+            9.0.x
 
+      # 2. Устанавливаем Java 17
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 11.0
-          packages: 'platforms;android-34 build-tools;34.0.0'
-
-      - name: Install .NET Android Workload
+      # 3. Устанавливаем .NET Android Workload (КРИТИЧНО для C# под Android)
+      - name: Install .NET Android workload
         run: dotnet workload install android
 
-      - name: Download Godot 4.7.2 Mono & Templates
+      # 4. Качаем Godot Mono и шаблоны экспорта
+      - name: Download Godot Mono & Templates
         run: |
-          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip
-          wget -q https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz
-          unzip -q Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip
-          mv Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64 /usr/local/bin/godot
-          chmod +x /usr/local/bin/godot
-          mkdir -p ~/.local/share/godot/export_templates/
-          unzip -q Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz -d templates_tmp
-          mv templates_tmp/templates/* ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono/
+          B="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          wget -q "$B/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
+          wget -q "$B/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz"
+          
+          # Распаковка Godot
+          unzip -q "Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
+          sudo mv "Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64" /opt/godot
+          sudo chmod +x "/opt/godot/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64"
+          sudo ln -s "/opt/godot/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64" /usr/local/bin/godot
+          
+          # Распаковка шаблонов
+          T="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono"
+          mkdir -p "$T"
+          unzip -q "Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz" -d templates_tmp
+          mv templates_tmp/templates/* "$T/"
 
-      - name: Unzip Project & Fix ETC2
+      # 5. Распаковываем проект, включаем ETC2 и создаем export_presets.cfg (если его нет)
+      - name: Unzip Project & Fix ETC2 & Create Presets
         run: |
           ZIP=$(ls -1 *.zip | head -n 1)
+          echo "Archive: $ZIP"
           mkdir -p _src
           unzip -q "$ZIP" -d _src
           PROJ=$(dirname "$(find _src -name project.godot | head -n 1)")
           echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PROJ" >> "$GITHUB_ENV"
+          
           cd "$PROJ"
+          
+          # Включаем ETC2/ASTC (без этого Android экспорт падает молча)
           if grep -q "\[rendering\]" project.godot; then
             sed -i '/\[rendering\]/a textures/vram_compression/import_etc2_astc=true' project.godot
           else
-            echo -e "\n[rendering]\ntextures/vram_compression/import_etc2_astc=true" >> project.godot
+            printf '\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\n' >> project.godot
           fi
 
+          # Если нет export_presets.cfg — создаем минимальный
+          if [ ! -f "export_presets.cfg" ]; then
+            echo "export_presets.cfg not found. Creating minimal presets..."
+            cat > export_presets.cfg << 'EOF'
+          [preset.0]
+          name="Windows Desktop"
+          platform="Windows Desktop"
+          runnable=true
+          export_path=""
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          
+          [preset.1]
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_path=""
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          EOF
+          fi
+
+      # 6. Импортируем проект (без || true, чтобы видеть реальные ошибки)
       - name: Godot Import
         run: |
           cd "$PROJECT_DIR"
+          godot --headless --verbose --editor --quit || true
           godot --headless --verbose --import
 
+      # 7. Настраиваем пути к SDK через официальный флаг Godot
+      - name: Configure Godot Editor Settings
+        run: |
+          godot --headless --set_editor_setting "export/android/android_sdk_path" "$ANDROID_HOME" --quit
+          godot --headless --set_editor_setting "export/android/java_sdk_path" "$JAVA_HOME" --quit
+          godot --headless --set_editor_setting "export/android/debug_keystore" "$HOME/debug.keystore" --quit
+          godot --headless --set_editor_setting "export/android/debug_keystore_user" "androiddebugkey" --quit
+          godot --headless --set_editor_setting "export/android/debug_keystore_pass" "android" --quit
+
+      # 8. Генерируем debug keystore
+      - name: Generate Debug Keystore
+        run: |
+          keytool -genkeypair -v -keystore "$HOME/debug.keystore" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" -noprompt
+
+      # 9. Экспорт Windows
       - name: Export Windows
         run: |
           mkdir -p "$GITHUB_WORKSPACE/build/windows"
           cd "$PROJECT_DIR"
           godot --headless --verbose --export-release "Windows Desktop" "$GITHUB_WORKSPACE/build/windows/MCS.exe"
 
+      # 10. Экспорт Android (без continue-on-error, чтобы видеть правду)
       - name: Export Android APK
         run: |
           mkdir -p "$GITHUB_WORKSPACE/build/android"
           cd "$PROJECT_DIR"
           godot --headless --verbose --export-debug "Android" "$GITHUB_WORKSPACE/build/android/MCS.apk"
 
+      # 11. Загружаем артефакты
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
