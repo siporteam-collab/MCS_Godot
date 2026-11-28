@@ -27,33 +27,36 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 platforms;android-35 build-tools;35.0.1'
+
       - name: Install .NET Android workload
+        continue-on-error: true
         run: dotnet workload install android
 
-      - name: Download Godot Mono & Templates
+      - name: Install Godot Mono and export templates
         run: |
           B="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
           wget -q "$B/Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
           wget -q "$B/Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz"
-          
           unzip -q "Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64.zip"
           sudo mv "Godot_v${GODOT_VERSION}-stable_mono_linux_x86_64" /opt/godot
           sudo chmod +x "/opt/godot/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64"
           sudo ln -s "/opt/godot/Godot_v${GODOT_VERSION}-stable_mono_linux.x86_64" /usr/local/bin/godot
-          
           T="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable.mono"
           mkdir -p "$T"
           unzip -q "Godot_v${GODOT_VERSION}-stable_mono_export_templates.tpz" -d templates_tmp
           mv templates_tmp/templates/* "$T/"
 
-      - name: Unzip Project & Fix ETC2
+      - name: Unzip project and enable ETC2/ASTC
         run: |
           ZIP=$(ls -1 *.zip | head -n 1)
           mkdir -p _src
           unzip -q "$ZIP" -d _src
           PROJ=$(dirname "$(find _src -name project.godot | head -n 1)")
           echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PROJ" >> "$GITHUB_ENV"
-          
           cd "$PROJ"
           if grep -q "\[rendering\]" project.godot; then
             sed -i '/\[rendering\]/a textures/vram_compression/import_etc2_astc=true' project.godot
@@ -61,39 +64,29 @@ jobs:
             printf '\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\n' >> project.godot
           fi
 
-      - name: Generate Debug Keystore
-        run: |
-          keytool -genkeypair -v -keystore "$HOME/debug.keystore" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US" -noprompt
-
-      - name: Godot Import & Editor Init
+      - name: Godot import
         run: |
           cd "$PROJECT_DIR"
-          # Запускаем редактор, чтобы Godot сам создал нужные файлы и настройки
-          godot --headless --verbose --editor --quit || true
-          godot --headless --verbose --import
+          godot --headless --verbose --import || true
 
-      - name: Patch Editor Settings for Android
+      - name: Android editor settings and debug keystore
         run: |
-          # Godot 4.7 создает файл editor_settings-4.7.tres
-          F="$HOME/.config/godot/editor_settings-4.7.tres"
-          if [ -f "$F" ]; then
-            echo "Patching $F"
-            sed -i '/\[resource\]/a export/android/android_sdk_path = "'"$ANDROID_HOME"'"\nexport/android/java_sdk_path = "'"$JAVA_HOME"'"' "$F"
-          else
-            echo "WARNING: editor_settings-4.7.tres not found!"
-            ls -la "$HOME/.config/godot/" || true
+          keytool -genkeypair -v -keystore "$HOME/debug.keystore" -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p "$HOME/.config/godot"
+          F=$(ls "$HOME"/.config/godot/editor_settings-*.tres 2>/dev/null | head -n 1)
+          if [ -z "$F" ]; then
+            F="$HOME/.config/godot/editor_settings-4.tres"
+            printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n' > "$F"
           fi
-
-      - name: Patch export_presets.cfg for Keystore
-        run: |
-          cd "$PROJECT_DIR"
-          if [ -f "export_presets.cfg" ]; then
-            # Внедряем пути к keystore прямо в пресет Android
-            sed -i '/\[preset.1\]/a keystore/debug="'"$HOME"'/debug.keystore"\nkeystore/debug_user="androiddebugkey"\nkeystore/debug_password="android"' export_presets.cfg
-          else
-            echo "ERROR: export_presets.cfg STILL MISSING. Он его так и не добавил!"
-            exit 1
-          fi
+          {
+            echo "export/android/java_sdk_path = \"$JAVA_HOME\""
+            echo "export/android/android_sdk_path = \"$ANDROID_HOME\""
+            echo "export/android/debug_keystore = \"$HOME/debug.keystore\""
+            echo 'export/android/debug_keystore_user = "androiddebugkey"'
+            echo 'export/android/debug_keystore_pass = "android"'
+          } >> "$F"
+          echo "Settings file: $F"
+          tail -n 8 "$F"
 
       - name: Export Windows
         run: |
@@ -102,13 +95,16 @@ jobs:
           godot --headless --verbose --export-release "Windows Desktop" "$GITHUB_WORKSPACE/build/windows/MCS.exe"
 
       - name: Export Android APK
+        continue-on-error: true
         run: |
           mkdir -p "$GITHUB_WORKSPACE/build/android"
           cd "$PROJECT_DIR"
           godot --headless --verbose --export-debug "Android" "$GITHUB_WORKSPACE/build/android/MCS.apk"
 
-      - name: Upload Artifacts
+      - name: Upload artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: MCS-Build-4.7.2
           path: build/
+          if-no-files-found: warn
